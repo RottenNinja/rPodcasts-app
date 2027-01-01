@@ -1,8 +1,10 @@
 package ninja.rotten.rpodcast
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import com.ryanheise.audioservice.AudioServiceActivity
@@ -29,6 +31,17 @@ class MainActivity : AudioServiceActivity() {
                     result.success(caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))
                 }
                 else -> result.notImplemented()
+            }
+        }
+        // Opens a web or mail address in the app the phone has for it.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "rpodcasts/links").setMethodCallHandler { call, result ->
+            val url = call.arguments as? String
+            if (call.method != "open" || url == null) return@setMethodCallHandler result.notImplemented()
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                result.success(true)
+            } catch (e: ActivityNotFoundException) {
+                result.success(false)
             }
         }
         // Saves text through the system "save to" picker, so the user chooses where the file goes.

@@ -6,11 +6,15 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-// The release key, made once by `make android-key`; without it a release build is signed with the debug key.
+// The release key, made once by `make android-key`; without it a release build is signed with the debug key, or not at all under CI, as rProjects signs it afterwards.
 val keyProperties = Properties().apply {
     rootProject.file("key.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
 }
-val releaseKey = if (keyProperties.containsKey("storeFile")) "release" else "debug"
+val releaseKey = when {
+    keyProperties.containsKey("storeFile") -> "release"
+    System.getenv("CI") != null -> null
+    else -> "debug"
+}
 
 android {
     namespace = "ninja.rotten.rpodcast"
@@ -46,7 +50,7 @@ android {
 
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName(releaseKey)
+            signingConfig = releaseKey?.let { signingConfigs.getByName(it) }
         }
     }
 }

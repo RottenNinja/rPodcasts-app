@@ -11,6 +11,7 @@ import '../app.dart';
 import '../data/api.dart';
 import '../data/models.dart';
 import 'library_screens.dart';
+import 'linked_text.dart';
 import 'parts.dart';
 import 'widgets.dart';
 
@@ -521,10 +522,10 @@ class _AddChannelScreenState extends State<AddChannelScreen> {
           if (description.isNotEmpty)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-              child: Text(
+              child: LinkedText(
                 description,
+                onSeek: null,
                 maxLines: 4,
-                overflow: TextOverflow.ellipsis,
                 style: text.bodySmall?.copyWith(color: cs.onSurfaceVariant),
               ),
             ),
@@ -727,6 +728,7 @@ class _ChannelScreenState extends State<ChannelScreen> with EpisodePicker {
         }
         final eps = s.lib.episodes.where((e) => e.channelId == widget.id).toList();
         final n = s.lib.unplayed(widget.id);
+        final offline = s.lib.device.forChannel(c.id).download;
         final page = Scaffold(
           appBar: picking
               ? pickingBar(eps.map((e) => e.id))
@@ -736,6 +738,20 @@ class _ChannelScreenState extends State<ChannelScreen> with EpisodePicker {
                       icon: const Icon(Icons.refresh_rounded),
                       tooltip: 'Check now',
                       onPressed: () => s.act(context, (api) => api.post('/channels/${c.id}/check'), done: 'Checking now'),
+                    ),
+                    IconButton(
+                      icon: Icon(offline ? Icons.download_for_offline_rounded : Icons.download_for_offline_outlined, color: offline ? cs.primary : null),
+                      tooltip: 'Keep offline',
+                      onPressed: () => showModalBottomSheet<void>(
+                        context: context,
+                        isScrollControlled: true,
+                        builder: (_) => KeepOfflineSheet(
+                          name: c.title,
+                          saved: s.lib.device.forChannel(c.id),
+                          blocked: null,
+                          save: (k) => s.lib.saveDevice(s.lib.device.withChannel(c.id, k)),
+                        ),
+                      ),
                     ),
                     IconButton(
                       icon: const Icon(Icons.tune_rounded),
@@ -830,10 +846,10 @@ class _ChannelScreenState extends State<ChannelScreen> with EpisodePicker {
                       if (c.description.isNotEmpty)
                         Padding(
                           padding: const EdgeInsets.only(top: 12),
-                          child: Text(
-                            plainText(c.description),
+                          child: LinkedText(
+                            c.description,
+                            onSeek: null,
                             maxLines: more ? null : 3,
-                            overflow: more ? null : TextOverflow.ellipsis,
                             style: text.bodyMedium?.copyWith(color: cs.onSurfaceVariant),
                           ),
                         ),
@@ -902,6 +918,7 @@ class _ChannelSettingsScreenState extends State<ChannelSettingsScreen> {
   late final user = TextEditingController(text: c.username);
   final pass = TextEditingController();
   late String quality = c.quality;
+  late String downloadQuality = c.downloadQuality;
 
   Future<void> _save() async {
     final ok = await Scope.of(context).act(
@@ -913,6 +930,7 @@ class _ChannelSettingsScreenState extends State<ChannelSettingsScreen> {
         'skip_start': skipStart.text,
         'skip_end': skipEnd.text,
         'quality': quality,
+        'download_quality': downloadQuality,
         'check_every': every.text,
         'fetch_count': fetch.text,
         'keep': keep.text,
@@ -952,10 +970,17 @@ class _ChannelSettingsScreenState extends State<ChannelSettingsScreen> {
                 NumberRow(label: 'Skip the last', controller: skipEnd, unit: 's', hint: '0', enabled: true),
                 if (c.kind == 'video' || s.lib.episodes.any((e) => e.channelId == c.id && e.media == 'video'))
                   ChoiceRow<String>(
-                    label: 'Quality',
+                    label: 'Stream quality',
                     value: quality,
                     options: const [('', 'Default'), ('audio', 'Audio only'), ('480', '480p'), ('720', '720p'), ('1080', '1080p')],
                     onChanged: (v) => setState(() => quality = v),
+                  ),
+                if (c.kind == 'video' || s.lib.episodes.any((e) => e.channelId == c.id && e.media == 'video'))
+                  ChoiceRow<String>(
+                    label: 'Download quality',
+                    value: downloadQuality,
+                    options: const [('', 'Default'), ('audio', 'Audio only'), ('480', '480p'), ('720', '720p'), ('1080', '1080p')],
+                    onChanged: (v) => setState(() => downloadQuality = v),
                   ),
               ],
             ),

@@ -25,8 +25,14 @@ class Library extends ChangeNotifier {
   List<Playlist> playlists = [];
   Map<int, Map<int, double>> manual = {};
   Map<int, String> downloaded = {};
+
+  /// Whether each downloaded file holds a picture, where that was recorded.
+  Map<int, bool> downloadedVideo = {};
   Prefs prefs = Prefs({});
   DeviceSettings device = DeviceSettings({});
+
+  /// The server's default video qualities, which a podcast left on Default follows.
+  String serverQuality = '', serverDownloadQuality = '';
 
   late FilterEnv env;
   bool _countedUseDownloaded = false;
@@ -46,8 +52,12 @@ class Library extends ChangeNotifier {
     }
     final playlists = await db.playlists();
     final manual = await db.playlistItems();
-    final downloaded = {for (final r in await db.downloads()) r['episode'] as int: r['path'] as String};
+    final rows = await db.downloads();
+    final downloaded = {for (final r in rows) r['episode'] as int: r['path'] as String};
+    final downloadedVideo = videoKinds(rows);
     final prefs = Prefs(await db.getJson('prefs') ?? {});
+    final serverQuality = await db.get('server_quality') ?? '';
+    final serverDownloadQuality = await db.get('server_download_quality') ?? '';
     // Falls back once to the copy the server used to send.
     final device = DeviceSettings(await db.getJson('device_settings') ?? ((await db.getJson('device'))?['settings'] as Map?)?.cast<String, dynamic>() ?? {});
     this.channels = channels;
@@ -56,8 +66,11 @@ class Library extends ChangeNotifier {
     this.playlists = playlists;
     this.manual = manual;
     this.downloaded = downloaded;
+    this.downloadedVideo = downloadedVideo;
     this.prefs = prefs;
     this.device = device;
+    this.serverQuality = serverQuality;
+    this.serverDownloadQuality = serverDownloadQuality;
     _rebuild();
   }
 
@@ -65,6 +78,39 @@ class Library extends ChangeNotifier {
     device = d;
     await db.put('device_settings', jsonEncode(d.json));
     notifyListeners();
+  }
+
+  Future<void> saveServerQualities(String stream, String download) async {
+    if (stream == serverQuality && download == serverDownloadQuality) return;
+    serverQuality = stream;
+    serverDownloadQuality = download;
+    await db.put('server_quality', stream);
+    await db.put('server_download_quality', download);
+    notifyListeners();
+  }
+
+  static Map<int, bool> videoKinds(List<Map<String, Object?>> downloads) => {
+    for (final r in downloads)
+      if (r['video'] != null) r['episode'] as int: r['video'] == 1,
+  };
+
+  /// What the episode shows as: the downloaded file's kind, else the stream's.
+  bool isVideo(Episode e) => downloadedVideo[e.id] ?? streamsVideo(e);
+
+  /// A video streamed at audio only plays as audio.
+  bool streamsVideo(Episode e) => e.media == 'video' && _streamQuality(e) != 'audio';
+
+  /// Whether a download started now would hold a picture.
+  bool downloadsVideo(Episode e) {
+    if (e.media != 'video') return false;
+    final own = channelOf(e)?.downloadQuality ?? '';
+    final q = own.isNotEmpty ? own : (serverDownloadQuality.isNotEmpty ? serverDownloadQuality : _streamQuality(e));
+    return q != 'audio';
+  }
+
+  String _streamQuality(Episode e) {
+    final q = channelOf(e)?.quality ?? '';
+    return q.isEmpty ? serverQuality : q;
   }
 
   /// Why this device can't download a playlist: downloading would change which episodes it holds.
@@ -286,8 +332,9 @@ class Library extends ChangeNotifier {
     notifyListeners();
   }
 
-  void setDownloaded(Map<int, String> d) {
+  void setDownloaded(Map<int, String> d, Map<int, bool> video) {
     downloaded = d;
+    downloadedVideo = video;
     _rebuild();
   }
 

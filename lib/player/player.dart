@@ -208,6 +208,12 @@ class PlayerController extends ChangeNotifier {
   /// The Next episode button over a video was swiped away, for this episode.
   bool nextHidden = false;
 
+  /// Whether the open episode was opened with a picture.
+  bool _video = false;
+
+  /// What the episode shows as: how it was opened while it is the open one.
+  bool isVideo(Episode e) => episode?.id == e.id ? _video : lib.isVideo(e);
+
   mkv.VideoController? get video => _engine is _MediaKit ? (_engine as _MediaKit).video : null;
   bool get playing => _engine?.playing ?? false;
   bool get buffering => loading || (_engine?.buffering ?? false);
@@ -220,6 +226,10 @@ class PlayerController extends ChangeNotifier {
 
   /// How many times an episode was started from somewhere that doesn't show the player; the app brings the player up for a video.
   int asked = 0;
+
+  /// The id of an episode that played to its end with nothing to follow it, sent just before playback is cleared; the app closes its page.
+  Stream<int> get finished => _finished.stream;
+  final _finished = StreamController<int>.broadcast(sync: true);
   int get position => offset + (_engine?.position.inSeconds ?? 0);
   int get duration {
     final d = episode?.duration ?? 0;
@@ -241,6 +251,9 @@ class PlayerController extends ChangeNotifier {
     await _savePosition();
     await _teardown();
     episode = e;
+    final local = lib.downloaded[e.id];
+    _local = local != null && File(local).existsSync();
+    final video = _video = _local ? lib.isVideo(e) : lib.streamsVideo(e);
     this.from = from;
     error = '';
     skipNext = false;
@@ -263,7 +276,6 @@ class PlayerController extends ChangeNotifier {
     _moving = _primed = false;
     _stuck = 0;
     // The player exists before its address is known, so a video shows its picture area, loading, at once.
-    final video = e.media == 'video';
     final engine = (video || isDesktop) ? _MediaKit(session: _session) : _JustAudio();
     if (engine is _MediaKit && video) engine.video = mkv.VideoController(engine.p);
     _engine = engine;
@@ -271,8 +283,6 @@ class PlayerController extends ChangeNotifier {
     loading = true;
     notifyListeners();
     String url;
-    final local = lib.downloaded[e.id];
-    _local = local != null && File(local).existsSync();
     if (_local) {
       url = local!;
     } else if (!e.streamed) {
@@ -478,19 +488,16 @@ class PlayerController extends ChangeNotifier {
     final e = episode;
     if (e == null || _ending) return;
     _ending = true;
+    final asking = _asking;
     await _engine?.pause();
     await lib.mark(e.id, 'played', true);
-    if (sleep == 'end') {
-      sleep = '';
-      notifyListeners();
-      return;
-    }
-    final n = next;
-    if (n != null && autoNext && !skipNext) {
-      await _play(n, from: from);
-    } else {
-      notifyListeners();
-    }
+    // Something else was started, or playback stopped, in the meantime.
+    if (asking != _asking) return;
+    final n = next, sleeping = sleep == 'end';
+    if (sleeping) sleep = '';
+    if (n != null && autoNext && !skipNext && !sleeping) return _play(n, from: from);
+    _finished.add(e.id);
+    await _drop();
   }
 
   Future<void> toggle() async {

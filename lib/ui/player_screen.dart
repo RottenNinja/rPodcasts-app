@@ -6,12 +6,13 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../app.dart';
 import '../data/artwork.dart';
 import '../data/models.dart';
 import '../player/player.dart';
-import 'library_screens.dart';
+import 'linked_text.dart';
 import 'parts.dart';
 import 'podcast_screens.dart';
 import 'widgets.dart';
@@ -91,8 +92,77 @@ class _EpisodeScreenState extends State<_EpisodeScreen> {
   /// The episode shown; null follows the player.
   late int? _id = widget.id;
   int? _wasPlaying;
+  PlayerController? _player;
+  StreamSubscription<int>? _finishes;
+
+  /// The podcast's page is open over this one.
+  bool _away = false;
+
+  /// The episode shown ended while the podcast's page was open.
+  bool _over = false;
   int? _chaptersOf;
   List<Chapter> _chapters = const [];
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final p = Scope.of(context).player;
+    if (p == _player) return;
+    _detach();
+    _player = p..addListener(_onPlayer);
+    _wasPlaying = p.episode?.id;
+    _finishes = p.finished.listen(_onFinished);
+  }
+
+  @override
+  void dispose() {
+    _detach();
+    super.dispose();
+  }
+
+  void _detach() {
+    _player?.removeListener(_onPlayer);
+    _finishes?.cancel();
+  }
+
+  // Not done in build, as nothing is built while the phone is locked and episodes play on.
+  void _onPlayer() {
+    final playing = _player!.episode?.id;
+    // A page opened on one episode moves on with the player when that episode gives way to the next.
+    if (_id != null && _id == _wasPlaying && playing != null) _id = playing;
+    _wasPlaying = playing;
+  }
+
+  void _onFinished(int id) {
+    if (_id != null && _id != id) return;
+    if (_away) {
+      _over = true;
+      return;
+    }
+    // The page keeps showing the episode while it slides away.
+    setState(() => _id = id);
+    _close();
+  }
+
+  /// Closes this page and whatever is open over it: full screen, a menu or a sheet.
+  void _close() {
+    final page = ModalRoute.of(Navigator.of(context).context)!;
+    if (!page.isActive) return;
+    Navigator.of(context, rootNavigator: true)
+      ..popUntil((r) => r == page)
+      ..pop();
+  }
+
+  Future<void> _openChannel(int id) async {
+    _away = true;
+    await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => ChannelScreen(id)));
+    _away = false;
+    final playing = _player!.episode?.id;
+    // By now the page may have something else to show: what plays, or the same episode started again.
+    final replaced = playing != null && (_id == null || _id == playing);
+    if (mounted && _over && !replaced) _close();
+    _over = false;
+  }
 
   // The page shows an episode's chapters before it plays, so it reads them itself when the episode changes.
   void _loadChapters(Episode e) {
@@ -119,6 +189,15 @@ class _EpisodeScreenState extends State<_EpisodeScreen> {
 
   void _leave() => Navigator.of(context, rootNavigator: true).pop();
 
+  Future<void> _openOriginal(Uri url) async {
+    final messenger = ScaffoldMessenger.of(context);
+    // Some platforms answer false and others throw when nothing can open it.
+    final opened = await launchUrl(url, mode: LaunchMode.externalApplication).catchError((Object _) => false);
+    if (opened) return;
+    await Clipboard.setData(ClipboardData(text: '$url'));
+    messenger.showSnackBar(const SnackBar(content: Text("Couldn't open it; address copied")));
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = Scope.of(context);
@@ -129,12 +208,8 @@ class _EpisodeScreenState extends State<_EpisodeScreen> {
     return ListenableBuilder(
       listenable: Listenable.merge([s.lib, s.downloads, pl]),
       builder: (context, _) {
-        // A page opened on one episode moves on with the player when that episode gives way to the next.
-        final playing = pl.episode?.id;
-        if (_id != null && _id == _wasPlaying && playing != null && playing != _id) _id = playing;
-        _wasPlaying = playing;
         final following = _id == null;
-        final e = s.lib.byId[_id ?? playing];
+        final e = s.lib.byId[_id ?? pl.episode?.id];
         if (e == null) {
           return Scaffold(
             appBar: AppBar(leading: back),
@@ -149,7 +224,7 @@ class _EpisodeScreenState extends State<_EpisodeScreen> {
         final current = pl.episode?.id == e.id;
         final video = current ? pl.video : null;
         // A video's page is laid out the same before it plays as while it plays.
-        final isVideo = e.media == 'video';
+        final isVideo = pl.isVideo(e);
         void play() => pl.start(e, from: from, reveal: false);
         final held = s.lib.downloaded.containsKey(e.id);
         final downloading = s.downloads.active[e.id];
@@ -164,7 +239,7 @@ class _EpisodeScreenState extends State<_EpisodeScreen> {
         final facts = [
           date(e.published),
           length(e.duration),
-          if (e.media == 'video') 'video',
+          if (isVideo) 'video',
           if (e.season > 0) 'season ${e.season}',
           if (e.number > 0) 'episode ${e.number}',
           if (e.type != 'full') e.type,
@@ -172,6 +247,7 @@ class _EpisodeScreenState extends State<_EpisodeScreen> {
         ].where((x) => x.isNotEmpty).join(' · ');
         final align = isVideo ? TextAlign.start : TextAlign.center;
         final art = e.artwork.isNotEmpty ? e.artwork : ch?.artwork ?? '';
+        final original = e.originalUrl;
         final page = Scaffold(
           appBar: AppBar(
             leading: back,
@@ -237,7 +313,7 @@ class _EpisodeScreenState extends State<_EpisodeScreen> {
                   else if (current || p.position > 0)
                     const PopupMenuItem(value: 'unplayed', child: Text('Reset progress')),
                   const PopupMenuItem(value: 'older', child: Text('Mark older played')),
-                  if (e.pageUrl.isNotEmpty) const PopupMenuItem(value: 'page', child: Text('Web page (copy address)')),
+                  if (original == null && e.pageUrl.isNotEmpty) const PopupMenuItem(value: 'page', child: Text('Web page (copy address)')),
                   if (e.transcriptUrl.isNotEmpty) const PopupMenuItem(value: 'transcript', child: Text('Transcript (copy address)')),
                   const PopupMenuItem(value: 'link', child: Text('Copy link at current time')),
                   if (current) const PopupMenuItem(value: 'sleep', child: Text('Sleep timer')),
@@ -322,7 +398,7 @@ class _EpisodeScreenState extends State<_EpisodeScreen> {
                               Align(
                                 alignment: isVideo ? Alignment.centerLeft : Alignment.center,
                                 child: InkWell(
-                                  onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => ChannelScreen(ch.id))),
+                                  onTap: () => _openChannel(ch.id),
                                   child: Text(
                                     ch.title,
                                     maxLines: 1,
@@ -333,6 +409,16 @@ class _EpisodeScreenState extends State<_EpisodeScreen> {
                               ),
                             const SizedBox(height: 4),
                             Text(facts, style: text.bodySmall, textAlign: align),
+                            if (original != null)
+                              Align(
+                                alignment: isVideo ? Alignment.centerLeft : Alignment.center,
+                                child: TextButton.icon(
+                                  style: TextButton.styleFrom(padding: EdgeInsets.zero),
+                                  icon: const Icon(Icons.open_in_new_rounded, size: 16),
+                                  label: Text(e.media == 'video' ? 'Original video' : 'Original page'),
+                                  onPressed: () => _openOriginal(original),
+                                ),
+                              ),
                             if (current && pl.error.isNotEmpty)
                               Padding(
                                 padding: const EdgeInsets.only(top: 12),
@@ -492,7 +578,7 @@ class _EpisodeScreenState extends State<_EpisodeScreen> {
                                 null => const SizedBox.shrink(),
                                 _ => Padding(
                                   padding: const EdgeInsets.symmetric(horizontal: 16),
-                                  child: ShowNotes(e.notes, onSeek: seekTo),
+                                  child: LinkedText(e.notes, onSeek: seekTo, style: Theme.of(context).textTheme.bodyMedium),
                                 ),
                               },
                             ],
@@ -582,7 +668,7 @@ class _SeekBarState extends State<SeekBar> {
   }
 }
 
-/// The picture with its controls laid over it. A tap shows or hides them; a double tap on a side skips, in the middle goes full screen.
+/// The picture with its controls laid over it. A tap shows or hides them; a double tap away from the edges skips on a side, goes full screen in the middle.
 class VideoStage extends StatefulWidget {
   const VideoStage({super.key, required this.fullscreen, required this.onFullscreen});
   final bool fullscreen;
@@ -670,7 +756,10 @@ class _VideoStageState extends State<VideoStage> {
             },
             onDoubleTapDown: (d) => _doubleTapAt = d.localPosition,
             onDoubleTap: () {
-              final w = context.size?.width ?? 0;
+              final size = context.size ?? Size.zero;
+              // A hand holding the phone taps the edges and corners by accident.
+              if (!(Offset.zero & size).deflate(48).contains(_doubleTapAt)) return;
+              final w = size.width;
               if (_doubleTapAt.dx < w / 3) {
                 _skip(back: true);
               } else if (_doubleTapAt.dx > w * 2 / 3) {
@@ -890,7 +979,8 @@ class _FullscreenVideoState extends State<_FullscreenVideo> {
   }
 
   void _leave() {
-    if (leaving) return;
+    // Already on its way out when the player closed it along with its page.
+    if (leaving || !ModalRoute.of(context)!.isActive) return;
     leaving = true;
     Navigator.pop(context);
   }

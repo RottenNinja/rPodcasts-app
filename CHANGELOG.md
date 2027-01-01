@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.2.2 (2027-01-01)
+
+- When an episode ends and nothing plays after it, the player closes and goes back to the screen it was opened from, also from full screen; the mini player and the phone's media controls go too.
+- Double tapping near the edges or corners of a video no longer skips or toggles full screen, so holding the phone doesn't set it off.
+- Fixed downloaded episodes being deleted when newer ones appeared but weren't downloaded yet (downloads paused, queued or failing): each now stays until its replacement has downloaded.
+- Videos, and other episodes played through the downloader engine, have an Original video (or Original page) link under their details that opens it in the browser or the site's app.
+- Links in show notes and podcast descriptions can be tapped and open in the browser or mail app; a link that can't be opened is copied.
+- Fixed the preview of a podcast showing its description's HTML tags, and show notes showing codes such as `&#8217;` in place of characters.
+- Videos have a Download quality separate from Stream quality, in Server defaults and in each podcast's settings.
+- New Clean up on Status, under This device's Storage: deletes downloaded files nothing keeps any more (and part downloads left behind), forgets missing ones and corrects sizes, so storage used matches what is on disk.
+- Fixed signing out leaving downloaded episodes on the device.
+- Fixed a video podcast set to Audio only playing as a black video: it now plays, downloads and shows as audio.
+- Podcasts have their own Keep offline, like playlists: download the newest or oldest episodes of one podcast without making a playlist for it.
+- New Keep offline option, Keep played episodes: played episodes stay downloaded and still count.
+- Settings has a link to the privacy policy.
+
 ## 1.2.1 (2026-11-21)
 
 - Fixed Android stopping playback, audio and video, soon after leaving the app, with no player in the notification shade: the release build had dropped the media control icons, so the phone never treated the app as playing.

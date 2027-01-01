@@ -160,7 +160,7 @@ class EpisodeTile extends StatelessWidget {
     ].where((x) => x.isNotEmpty).join(' · ');
     // Every row starts with what it is and where it is, so the rows line up; the rest only show when set.
     final marks = [
-      (e.media == 'video' ? Icons.videocam_outlined : Icons.headphones_outlined, cs.onSurfaceVariant),
+      (s.lib.isVideo(e) ? Icons.videocam_outlined : Icons.headphones_outlined, cs.onSurfaceVariant),
       if (s.lib.downloaded.containsKey(e.id))
         (isDesktop ? Icons.computer_rounded : Icons.smartphone_rounded, cs.primary)
       else
@@ -186,7 +186,7 @@ class EpisodeTile extends StatelessWidget {
                   children: [
                     Opacity(
                       opacity: p.played && !selected ? 0.55 : 1,
-                      child: Artwork(e.artwork.isNotEmpty ? e.artwork : ch?.artwork ?? '', size: 56, video: e.media == 'video', fallback: ch?.artwork ?? ''),
+                      child: Artwork(e.artwork.isNotEmpty ? e.artwork : ch?.artwork ?? '', size: 56, video: s.lib.isVideo(e), fallback: ch?.artwork ?? ''),
                     ),
                     if (selected)
                       CircleAvatar(
@@ -626,7 +626,7 @@ class MiniPlayer extends StatelessWidget {
                                 ),
                               )
                             else
-                              Artwork(e.artwork.isNotEmpty ? e.artwork : ch?.artwork ?? '', size: 44, video: e.media == 'video', fallback: ch?.artwork ?? ''),
+                              Artwork(e.artwork.isNotEmpty ? e.artwork : ch?.artwork ?? '', size: 44, video: p.isVideo(e), fallback: ch?.artwork ?? ''),
                             const SizedBox(width: 12),
                             Expanded(
                               child: Column(

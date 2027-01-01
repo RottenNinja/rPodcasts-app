@@ -28,6 +28,14 @@ import UIKit
         }
       }
     }
+    // Opens a web or mail address in the app the phone has for it.
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "LinkOpener") {
+      FlutterMethodChannel(name: "rpodcasts/links", binaryMessenger: registrar.messenger()).setMethodCallHandler { call, result in
+        guard call.method == "open", let text = call.arguments as? String else { return result(FlutterMethodNotImplemented) }
+        guard let url = URL(string: text) else { return result(false) }
+        UIApplication.shared.open(url, options: [:]) { result($0) }
+      }
+    }
     // Saves text through the system "save to" picker, so the user chooses where the file goes.
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "FileSaver") {
       FlutterMethodChannel(name: "rpodcasts/files", binaryMessenger: registrar.messenger()).setMethodCallHandler { [weak self] call, result in

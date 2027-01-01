@@ -100,7 +100,7 @@ class Downloads extends ChangeNotifier {
       for (final r in rows)
         if (r['pinned'] == 1) r['episode'] as int,
     };
-    lib.setDownloaded({for (final r in rows) r['episode'] as int: r['path'] as String});
+    lib.setDownloaded({for (final r in rows) r['episode'] as int: r['path'] as String}, Library.videoKinds(rows));
   }
 
   // iOS gives the app a new container folder on each update, so a file's saved full path goes stale while the file stays.
@@ -139,39 +139,54 @@ class Downloads extends ChangeNotifier {
   Future<void> _followServerLimit() async {
     try {
       final r = await api.get('/settings') as Map;
-      await _limit(((r['server'] as Map)['streams'] as num).toInt());
+      final server = r['server'] as Map;
+      await _limit((server['streams'] as num).toInt());
+      await lib.saveServerQualities('${server['quality'] ?? ''}', '${server['download_quality'] ?? ''}');
     } on Object catch (e) {
       debugPrint('downloads: no limit from the server: $e');
     }
   }
 
   int _estimate(Episode e) {
-    if (e.size > 0) return e.size;
+    final video = lib.downloadsVideo(e);
+    // A video's own size says nothing about its sound alone.
+    if (e.size > 0 && (video || e.media != 'video')) return e.size;
     final secs = e.duration > 0 ? e.duration : 3600;
-    return e.media == 'video' ? secs * 250000 : secs * 16000;
+    return video ? secs * 250000 : secs * 16000;
   }
 
-  /// The episodes this device should hold: the newest or oldest unplayed of each downloaded playlist, round-robin, within the storage limit.
-  (List<Episode> want, List<Episode> overLimit) plan() {
-    final lists = <List<Episode>>[];
+  /// Why each wanted episode is kept, for the Status page.
+  Map<int, String> _reasons = {};
+
+  /// The episodes this device should hold: the newest or oldest of each downloaded playlist and podcast, round-robin, within the storage limit; [standIns] are older downloads held until those are here.
+  (List<Episode> want, List<Episode> overLimit, Set<int> standIns) plan() {
+    final lists = <(List<Episode> top, List<Episode> older, String reason)>[];
     skipped = {};
+    void pick(List<Episode> eps, KeepOffline k, String reason) {
+      final open = (k.keepPlayed ? eps.toList() : eps.where((e) => !lib.play(e.id).played).toList())
+        ..sort((a, b) {
+          final c = a.publishedUnix.compareTo(b.publishedUnix);
+          return k.oldest ? (c != 0 ? c : a.id.compareTo(b.id)) : (c != 0 ? -c : b.id.compareTo(a.id));
+        });
+      lists.add((open.take(k.count).toList(), open.skip(k.count).toList(), reason));
+    }
+
     for (final pl in lib.playlists) {
-      final pd = lib.device.forPlaylist(pl.id);
-      if (!pd.download) continue;
+      final k = lib.device.forPlaylist(pl.id);
+      if (!k.download) continue;
       final why = lib.downloadError(pl.filter);
       if (why != null) {
         skipped[pl.id] = why;
         continue;
       }
       final (eps, err) = lib.playlistEpisodes(pl);
-      if (err != null) continue;
-      final open = eps.where((e) => !lib.play(e.id).played).toList()
-        ..sort((a, b) {
-          final c = a.publishedUnix.compareTo(b.publishedUnix);
-          return pd.oldest ? (c != 0 ? c : a.id.compareTo(b.id)) : (c != 0 ? -c : b.id.compareTo(a.id));
-        });
-      lists.add(open.take(pd.count).toList());
+      if (err == null) pick(eps, k, 'in the downloaded playlist ${pl.name}');
     }
+    for (final MapEntry(key: id, value: k) in lib.device.keptChannels.entries) {
+      final c = lib.channels[id];
+      if (c != null) pick(lib.episodes.where((e) => e.channelId == id).toList(), k, 'from the downloaded podcast ${c.title}');
+    }
+    _reasons = {};
     final want = <Episode>[];
     final over = <Episode>[];
     final seen = <int>{};
@@ -184,10 +199,11 @@ class Downloads extends ChangeNotifier {
         total += sizes[id] ?? _estimate(e);
       }
     }
-    for (var round = 0; lists.any((l) => round < l.length); round++) {
-      for (final l in lists) {
+    for (var round = 0; lists.any((l) => round < l.$1.length); round++) {
+      for (final (l, _, reason) in lists) {
         if (round >= l.length || !seen.add(l[round].id)) continue;
         final e = l[round];
+        _reasons[e.id] = reason;
         final size = sizes[e.id] ?? _estimate(e);
         if (limit > 0 && total + size > limit) {
           over.add(e);
@@ -197,8 +213,36 @@ class Downloads extends ChangeNotifier {
         want.add(e);
       }
     }
-    return (want, over);
+    // Each wanted episode still to arrive leaves its place to an older download, so a list doesn't shrink while waiting.
+    final missing = {for (final e in want) if (!sizes.containsKey(e.id)) e.id};
+    final standIns = <int>{};
+    for (final (top, older, _) in lists) {
+      final places = top.where((e) => missing.contains(e.id)).length;
+      standIns.addAll(older.map((e) => e.id).where((id) => sizes.containsKey(id) && !pinned.contains(id)).take(places));
+    }
+    return (want, over, standIns);
   }
+
+  Future<void> _pruning = Future.value();
+
+  /// Deletes downloads no longer wanted, one pass at a time, as a sync and a finished download both ask.
+  Future<void> _prune() => _pruning = _pruning.catchError((_) {}).then((_) async {
+    final (want, _, standIns) = plan();
+    final keep = {for (final e in want) e.id, ...standIns};
+    for (final id in sizes.keys.toList()) {
+      if (keep.contains(id)) continue;
+      final pl = lib.play(id);
+      if (pl.played) {
+        if (pl.starred) continue;
+        final after = lib.device.deleteAfter;
+        if (after == 'never') continue;
+        if (after == '1d' && DateTime.now().millisecondsSinceEpoch - pl.playedAt < 86400000) continue;
+        await remove(id, 'played');
+      } else if (!pinned.contains(id)) {
+        await remove(id, 'no longer kept offline');
+      }
+    }
+  });
 
   /// Runs after each sync: downloads what is missing and deletes what is no longer wanted.
   Future<void> reconcile() async {
@@ -210,25 +254,13 @@ class Downloads extends ChangeNotifier {
     _planning = true;
     try {
       await _followServerLimit();
-      final (want, over) = plan();
+      final (want, over, _) = plan();
       final wantIds = {for (final e in want) e.id};
-      for (final id in sizes.keys.toList()) {
-        if (wantIds.contains(id)) continue;
-        final pl = lib.play(id);
-        if (pl.played) {
-          if (pl.starred) continue;
-          final after = lib.device.deleteAfter;
-          if (after == 'never') continue;
-          if (after == '1d' && DateTime.now().millisecondsSinceEpoch - pl.playedAt < 86400000) continue;
-          await remove(id, 'played');
-        } else if (!pinned.contains(id)) {
-          await remove(id, 'no longer in a downloaded playlist');
-        }
-      }
+      await _prune();
       for (final id in {...active.keys, ..._held.keys}) {
         if (wantIds.contains(id) || pinned.contains(id)) continue;
         await cancel(id);
-        await db.event('download', 'Cancelled "${lib.byId[id]?.title ?? id}": no longer in a downloaded playlist');
+        await db.event('download', 'Cancelled "${lib.byId[id]?.title ?? id}": no longer kept offline');
       }
       waiting.clear();
       for (final e in over) {
@@ -251,7 +283,7 @@ class Downloads extends ChangeNotifier {
         }
         // A sync just worked, so the connection is back: the moment to try failures again.
         if (!failed.containsKey(e.id)) {
-          await _enqueue(e, 'in a downloaded playlist');
+          await _enqueue(e, _reasons[e.id] ?? 'kept offline');
         } else if (retriesItself(e.id)) {
           await _again(e.id, 'trying again after a failure');
         }
@@ -390,7 +422,7 @@ class Downloads extends ChangeNotifier {
         size = (link['size'] as num?)?.toInt() ?? size;
       }
       final own = p.extension(Uri.parse(url).path);
-      final ext = url.startsWith(api.base) ? '.mp4' : (own.isEmpty || own.length > 5 ? (e.media == 'video' ? '.mp4' : '.mp3') : own);
+      final ext = url.startsWith(api.base) ? '.mp4' : (own.isEmpty || own.length > 5 ? (lib.downloadsVideo(e) ? '.mp4' : '.mp3') : own);
       final task = DownloadTask(
         taskId: '${e.id}',
         url: url,
@@ -408,6 +440,8 @@ class Downloads extends ChangeNotifier {
         metaData: pinned.contains(e.id) ? 'pinned' : '',
       );
       st.path = p.join(folder, task.filename);
+      // Kept in the database, as the download can finish after the app has restarted and the setting has changed.
+      await db.put('download_video_${e.id}', lib.downloadsVideo(e) ? '1' : '0');
       // Logged first, as a short audio file can finish before enqueue returns.
       await db.event('download', 'Started "${e.title}": $reason');
       if (!await FileDownloader().enqueue(task)) throw StateError('the downloader refused it');
@@ -444,13 +478,16 @@ class Downloads extends ChangeNotifier {
       active.remove(id);
       _running.remove(id);
       final size = await File(path).length();
-      await db.saveDownload(id, path, size, pinned: pin);
+      final video = await db.get('download_video_$id');
+      await db.saveDownload(id, path, size, video: video == null ? null : video == '1', pinned: pin);
       _tries.remove(id);
       await db.event('download', 'Downloaded "${lib.byId[id]?.title ?? 'episode $id'}" (${(size / 1048576).toStringAsFixed(1)} MB)');
       await _loadHeld();
     } finally {
       _finishing.remove(id);
     }
+    // At once, so the older download this one replaces doesn't wait for a sync.
+    await _prune();
     await _pump();
   }
 
@@ -533,6 +570,127 @@ class Downloads extends ChangeNotifier {
     active.remove(id);
     notifyListeners();
     await _pump();
+  }
+
+  bool cleaning = false;
+
+  static final _episodeFile = RegExp(r'^episode-(\d+)\.\w+$');
+  static const _partPrefix = 'com.bbflight.background_downloader';
+
+  /// Checks every file this app downloads against what it should hold: deletes strays, forgets missing files and corrects sizes.
+  Future<String> clean() async {
+    if (!_ready || cleaning) return 'Already cleaning up';
+    cleaning = true;
+    notifyListeners();
+    final done = <String>[];
+    var freed = 0;
+    try {
+      await _loadHeld();
+      var gone = 0, resized = 0, dropped = 0;
+      for (final r in await db.downloads()) {
+        final id = r['episode'] as int;
+        final f = File(r['path'] as String);
+        if (!await f.exists()) {
+          await db.deleteDownload(id);
+          gone++;
+          continue;
+        }
+        if (lib.byId.isNotEmpty && !lib.byId.containsKey(id)) {
+          freed += await f.length();
+          await remove(id, 'no longer in the library');
+          dropped++;
+          continue;
+        }
+        final size = await f.length();
+        if (size != r['size']) {
+          await db.resizeDownload(id, size);
+          resized++;
+        }
+      }
+      await _loadHeld();
+      if (gone > 0) done.add('forgot $gone missing file${gone == 1 ? '' : 's'}');
+      if (resized > 0) done.add('corrected the size of $resized');
+      if (dropped > 0) done.add('deleted $dropped no longer in the library');
+
+      final before = used;
+      await reconcile();
+      if (before > used) freed += before - used;
+
+      final (want, _, _) = plan();
+      final keep = {for (final e in want) e.id, ...pinned};
+      var stopped = 0;
+      for (final t in await FileDownloader().allTasks()) {
+        final id = int.tryParse(t.taskId);
+        if (id == null || keep.contains(id) || active.containsKey(id) || _held.containsKey(id)) continue;
+        await FileDownloader().cancelTaskWithId(t.taskId);
+        stopped++;
+      }
+      if (stopped > 0) done.add('stopped $stopped unwanted download${stopped == 1 ? '' : 's'}');
+
+      final held = {for (final r in await db.downloads()) r['path'] as String};
+      final busy = {...active.keys, ..._held.keys, ..._running, ..._finishing};
+      final folders = {folder, await _defaultFolder(), for (final path in held) p.dirname(path)};
+      // Part-downloaded files have random names, so they are only safe to delete when nothing could resume.
+      final idle = busy.isEmpty && failed.values.every((f) => f.task == null) && (await FileDownloader().allTasks()).isEmpty;
+      var strays = 0, parts = 0;
+      Future<void> drop(File f) async {
+        try {
+          final size = await f.length();
+          await f.delete();
+          freed += size;
+        } on FileSystemException catch (e) {
+          debugPrint('downloads: could not delete ${f.path}: $e');
+        }
+      }
+
+      for (final dir in folders) {
+        if (!await Directory(dir).exists()) continue;
+        await for (final f in Directory(dir).list(followLinks: false)) {
+          if (f is! File) continue;
+          final name = p.basename(f.path);
+          final m = _episodeFile.firstMatch(name);
+          if (m != null && !held.contains(f.path) && !busy.contains(int.parse(m.group(1)!))) {
+            await drop(f);
+            strays++;
+          } else if (idle && name.startsWith('.$_partPrefix')) {
+            await drop(f);
+            parts++;
+          }
+        }
+      }
+      if (idle) {
+        final tmp = Directory((await getTemporaryDirectory()).path);
+        await for (final f in tmp.list(followLinks: false)) {
+          if (f is File && p.basename(f.path).startsWith(_partPrefix)) {
+            await drop(f);
+            parts++;
+          }
+        }
+      }
+      if (strays > 0) done.add('deleted $strays file${strays == 1 ? '' : 's'} nothing kept');
+      if (parts > 0) done.add('deleted $parts part-downloaded file${parts == 1 ? '' : 's'}');
+      if (!idle) done.add('left part-downloaded files, as downloads are under way');
+    } on FileSystemException catch (e) {
+      done.add('stopped: ${e.osError?.message ?? e.message}');
+    } finally {
+      cleaning = false;
+      notifyListeners();
+    }
+    final text = done.isEmpty ? 'Clean up: nothing to do' : 'Clean up: ${done.join(', ')}; ${(freed / 1048576).toStringAsFixed(1)} MB freed';
+    await db.event('download', text);
+    notifyListeners();
+    return text;
+  }
+
+  /// Signing out deletes what this device downloaded, as the files belong to that server's library.
+  Future<void> clear() async {
+    for (final id in {...active.keys, ..._held.keys}) {
+      await cancel(id);
+    }
+    for (final r in await db.downloads()) {
+      final f = File(r['path'] as String);
+      if (await f.exists()) await f.delete();
+    }
   }
 
   // background_downloader's first-run migration needs the Documents folder, which Linux lacks without xdg-user-dirs, and then never becomes ready.

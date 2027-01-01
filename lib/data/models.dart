@@ -31,6 +31,7 @@ class Channel {
 
   /// Empty follows the server's default.
   String get quality => _s(json['quality']);
+  String get downloadQuality => _s(json['download_quality']);
   int get checkEvery => _i(json['check_every']);
   int get fetchCount => _i(json['fetch_count']);
   int get keep => _i(json['keep']);
@@ -69,6 +70,12 @@ class Episode {
   String get chaptersUrl => _s(json['chapters_url']);
   String get transcriptUrl => _s(json['transcript_url']);
   bool get direct => mediaUrl.isNotEmpty;
+
+  /// The web page of an episode played through the downloader engine, else null.
+  Uri? get originalUrl {
+    final u = Uri.tryParse(pageUrl);
+    return !direct && u != null && (u.isScheme('http') || u.isScheme('https')) ? u : null;
+  }
 
   /// Played and downloaded through the server: videos, re-encoded to the podcast's quality, and anything without its own enclosure.
   bool get streamed => !direct || media == 'video';
@@ -179,11 +186,24 @@ class Prefs {
   bool get rememberSpeed => _b(json['remember_speed']);
 }
 
-class PlaylistDevice {
-  const PlaylistDevice({required this.download, required this.count, required this.oldest});
+/// How this device keeps a playlist or a podcast: streamed, or its newest or oldest episodes downloaded.
+class KeepOffline {
+  const KeepOffline({required this.download, required this.count, required this.oldest, required this.keepPlayed});
+  static const stream = KeepOffline(download: false, count: 0, oldest: false, keepPlayed: false);
   final bool download;
   final int count;
   final bool oldest;
+
+  /// Played episodes still count and stay downloaded, for episodes played again.
+  final bool keepPlayed;
+
+  static KeepOffline _from(Object? m) {
+    if (m is! Map) return stream;
+    final count = _i(m['count']);
+    return KeepOffline(download: m['mode'] == 'download' && count > 0, count: count, oldest: m['from'] == 'oldest', keepPlayed: _b(m['keep_played']));
+  }
+
+  Map<String, dynamic> get _json => {'mode': download ? 'download' : 'stream', 'count': count, 'from': oldest ? 'oldest' : 'newest', 'keep_played': keepPlayed};
 }
 
 /// This device's download settings, kept only in its own database.
@@ -209,22 +229,26 @@ class DeviceSettings {
   DeviceSettings withVideo({required bool background, required bool landscape}) =>
       DeviceSettings({...json, 'video_background': background, 'video_landscape': landscape});
 
-  /// Playlists not set to download are streamed.
-  PlaylistDevice forPlaylist(int id) {
-    final m = (json['playlists'] as Map?)?['$id'];
-    if (m is! Map) return const PlaylistDevice(download: false, count: 0, oldest: false);
-    final count = _i(m['count']);
-    return PlaylistDevice(download: m['mode'] == 'download' && count > 0, count: count, oldest: m['from'] == 'oldest');
-  }
+  /// Playlists and podcasts not set to download are streamed.
+  KeepOffline forPlaylist(int id) => KeepOffline._from((json['playlists'] as Map?)?['$id']);
+  KeepOffline forChannel(int id) => KeepOffline._from((json['channels'] as Map?)?['$id']);
+
+  /// Every podcast kept offline, by id.
+  Map<int, KeepOffline> get keptChannels => {
+    for (final e in ((json['channels'] as Map?) ?? const {}).entries)
+      if (KeepOffline._from(e.value).download) _i(e.key): KeepOffline._from(e.value),
+  };
 
   DeviceSettings withGeneral({required int storageMb, required bool wifiOnly, required String deleteAfter}) =>
       DeviceSettings({...json, 'storage_mb': storageMb, 'wifi_only': wifiOnly, 'delete_after': deleteAfter});
 
-  DeviceSettings withPlaylist(int id, PlaylistDevice pd) => DeviceSettings({
+  DeviceSettings withPlaylist(int id, KeepOffline k) => DeviceSettings({
     ...json,
-    'playlists': {
-      ...?(json['playlists'] as Map?),
-      '$id': {'mode': pd.download ? 'download' : 'stream', 'count': pd.count, 'from': pd.oldest ? 'oldest' : 'newest'},
-    },
+    'playlists': {...?(json['playlists'] as Map?), '$id': k._json},
+  });
+
+  DeviceSettings withChannel(int id, KeepOffline k) => DeviceSettings({
+    ...json,
+    'channels': {...?(json['channels'] as Map?), '$id': k._json},
   });
 }

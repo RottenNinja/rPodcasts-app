@@ -170,6 +170,7 @@ class _PodcastsAppState extends State<PodcastsApp> {
     await s.player.close();
     s.sync.dispose();
     await s.art.clear();
+    await s.downloads.clear();
     await _deleteToken();
     await widget.db.wipe();
     setState(() => services = null);
@@ -332,7 +333,7 @@ class _ShellState extends State<Shell> {
     final p = _player!;
     if (p.asked == _asked) return;
     _asked = p.asked;
-    if (p.episode?.media == 'video') _openPlayer();
+    if (p.episode case final e? when p.isVideo(e)) _openPlayer();
   }
 
   Future<void> _openPlayer() async {

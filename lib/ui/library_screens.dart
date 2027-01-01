@@ -69,11 +69,7 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
           label: 'Edit playlist',
           run: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => PlaylistEditScreen(playlist: p))),
         ),
-        SheetAction(
-          icon: Icons.download_for_offline_outlined,
-          label: 'Keep offline',
-          run: () => showModalBottomSheet<void>(context: context, isScrollControlled: true, builder: (_) => _PlaylistDeviceSheet(p)),
-        ),
+        SheetAction(icon: Icons.download_for_offline_outlined, label: 'Keep offline', run: () => keepPlaylistOffline(context, p)),
         if (i > 0) SheetAction(icon: Icons.arrow_upward_rounded, label: 'Move earlier', run: () => move(i - 1)),
         if (i >= 0 && i < list.length - 1) SheetAction(icon: Icons.arrow_downward_rounded, label: 'Move later', run: () => move(i + 1)),
       ],
@@ -513,7 +509,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> with EpisodePicker {
                     IconButton(
                       icon: Icon(offline ? Icons.download_for_offline_rounded : Icons.download_for_offline_outlined, color: offline ? cs.primary : null),
                       tooltip: 'Keep offline',
-                      onPressed: () => showModalBottomSheet<void>(context: context, isScrollControlled: true, builder: (_) => _PlaylistDeviceSheet(p)),
+                      onPressed: () => keepPlaylistOffline(context, p),
                     ),
                     IconButton(
                       icon: const Icon(Icons.edit_outlined),
@@ -715,28 +711,56 @@ mixin EpisodePicker<T extends StatefulWidget> on State<T> {
   }
 }
 
-/// What this device does with a playlist: stream it, or keep some of it downloaded.
-class _PlaylistDeviceSheet extends StatefulWidget {
-  const _PlaylistDeviceSheet(this.playlist);
-  final Playlist playlist;
-  @override
-  State<_PlaylistDeviceSheet> createState() => _PlaylistDeviceSheetState();
+/// Opens Keep offline for a playlist; one whose filter can't be downloaded says why.
+void keepPlaylistOffline(BuildContext context, Playlist p) {
+  final s = Scope.of(context);
+  final why = s.lib.downloadError(p.filter);
+  showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    builder: (_) => KeepOfflineSheet(
+      name: p.name,
+      saved: s.lib.device.forPlaylist(p.id),
+      blocked: why == null
+          ? null
+          : s.lib.usesDownloaded(p.filter)
+          ? "This playlist can't be kept offline: its filter uses \$downloaded, so downloading would change what it holds and it would never settle. Take \$downloaded out of the filter to download it."
+          : "This playlist can't be kept offline: $why.",
+      save: (k) => s.lib.saveDevice(s.lib.device.withPlaylist(p.id, k)),
+    ),
+  );
 }
 
-class _PlaylistDeviceSheetState extends State<_PlaylistDeviceSheet> {
+/// How a playlist or a podcast plays on this device: streamed, or some of its episodes downloaded.
+class KeepOfflineSheet extends StatefulWidget {
+  const KeepOfflineSheet({super.key, required this.name, required this.saved, required this.blocked, required this.save});
+  final String name;
+  final KeepOffline saved;
+
+  /// Why it can't be downloaded, shown in place of the choice.
+  final String? blocked;
+  final Future<void> Function(KeepOffline) save;
+  @override
+  State<KeepOfflineSheet> createState() => _KeepOfflineSheetState();
+}
+
+class _KeepOfflineSheetState extends State<KeepOfflineSheet> {
   bool? _download;
   bool? _oldest;
+  bool? _keepPlayed;
   int? _count;
 
   @override
   Widget build(BuildContext context) {
     final s = Scope.of(context);
     final text = Theme.of(context).textTheme;
-    final saved = s.lib.device.forPlaylist(widget.playlist.id);
-    final why = s.lib.downloadError(widget.playlist.filter);
+    final saved = widget.saved;
+    final why = widget.blocked;
     final download = why == null && (_download ?? saved.download);
     final oldest = _oldest ?? saved.oldest;
+    final keepPlayed = _keepPlayed ?? saved.keepPlayed;
     final count = _count ?? (saved.download ? saved.count : 3);
+    final which = keepPlayed ? '' : ' unplayed';
     return SafeArea(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
@@ -746,7 +770,7 @@ class _PlaylistDeviceSheetState extends State<_PlaylistDeviceSheet> {
           children: [
             Text('Keep offline', style: text.titleLarge),
             const SizedBox(height: 4),
-            Text('How ${widget.playlist.name} plays here. Other devices keep their own choice.', style: text.bodySmall),
+            Text('How ${widget.name} plays here. Other devices keep their own choice.', style: text.bodySmall),
             const SizedBox(height: 16),
             SegmentedButton<bool>(
               showSelectedIcon: false,
@@ -788,8 +812,15 @@ class _PlaylistDeviceSheetState extends State<_PlaylistDeviceSheet> {
                     ChoiceRow<bool>(
                       label: 'Starting from',
                       value: oldest,
-                      options: const [(false, 'Newest unplayed'), (true, 'Oldest unplayed')],
+                      options: [(false, 'Newest$which'), (true, 'Oldest$which')],
                       onChanged: (v) => setState(() => _oldest = v),
+                    ),
+                    const Divider(indent: 16, endIndent: 16),
+                    SwitchListTile(
+                      title: const Text('Keep played episodes'),
+                      subtitle: const Text('Played episodes stay downloaded and still count.'),
+                      value: keepPlayed,
+                      onChanged: (v) => setState(() => _keepPlayed = v),
                     ),
                   ],
                 ),
@@ -798,21 +829,13 @@ class _PlaylistDeviceSheetState extends State<_PlaylistDeviceSheet> {
             if (why != null)
               Padding(
                 padding: const EdgeInsets.only(top: 12),
-                child: Notice(
-                  icon: Icons.block_rounded,
-                  text: s.lib.usesDownloaded(widget.playlist.filter)
-                      ? "This playlist can't be kept offline: its filter uses \$downloaded, so downloading would change what it holds and it would never settle. Take \$downloaded out of the filter to download it."
-                      : "This playlist can't be kept offline: $why.",
-                  error: false,
-                ),
+                child: Notice(icon: Icons.block_rounded, text: why, error: false),
               ),
             const SizedBox(height: 20),
             FilledButton(
               onPressed: () async {
                 final nav = Navigator.of(context);
-                await s.lib.saveDevice(
-                  s.lib.device.withPlaylist(widget.playlist.id, PlaylistDevice(download: download, count: download ? count : 0, oldest: oldest)),
-                );
+                await widget.save(KeepOffline(download: download, count: download ? count : 0, oldest: oldest, keepPlayed: keepPlayed));
                 s.downloads.reconcile();
                 nav.pop();
               },
@@ -1058,60 +1081,5 @@ class _EpisodesScreenState extends State<EpisodesScreen> with EpisodePicker {
         );
       },
     );
-  }
-}
-
-final _tags = RegExp(r'<(br|/p|/li|/h\d)[^>]*>', caseSensitive: false);
-final _anyTag = RegExp(r'<[^>]+>');
-final _timestamp = RegExp(r'\b(?:(\d{1,2}):)?([0-5]?\d):([0-5]\d)\b');
-
-final _scripts = RegExp(r'<(script|style)[\s\S]*?</\1>', caseSensitive: false);
-final _blankLines = RegExp(r'\n{3,}');
-
-/// What a feed's HTML says, without the markup.
-String plainText(String html) => html
-    .replaceAll(_scripts, '')
-    .replaceAll(_tags, '\n')
-    .replaceAll(_anyTag, '')
-    .replaceAll('&amp;', '&')
-    .replaceAll('&lt;', '<')
-    .replaceAll('&gt;', '>')
-    .replaceAll('&quot;', '"')
-    .replaceAll('&#39;', "'")
-    .replaceAll('&nbsp;', ' ')
-    .replaceAll(_blankLines, '\n\n')
-    .trim();
-
-/// Show notes as plain text, with timestamps that seek the player.
-class ShowNotes extends StatelessWidget {
-  const ShowNotes(this.html, {super.key, required this.onSeek});
-  final String html;
-  final void Function(int secs) onSeek;
-
-  @override
-  Widget build(BuildContext context) {
-    final text = plainText(html);
-    final spans = <InlineSpan>[];
-    var last = 0;
-    for (final m in _timestamp.allMatches(text)) {
-      spans.add(TextSpan(text: text.substring(last, m.start)));
-      final secs = (int.tryParse(m[1] ?? '0') ?? 0) * 3600 + int.parse(m[2]!) * 60 + int.parse(m[3]!);
-      spans.add(
-        WidgetSpan(
-          alignment: PlaceholderAlignment.baseline,
-          baseline: TextBaseline.alphabetic,
-          child: InkWell(
-            onTap: () => onSeek(secs),
-            child: Text(
-              m[0]!,
-              style: TextStyle(color: Theme.of(context).colorScheme.primary, fontFamily: 'monospace'),
-            ),
-          ),
-        ),
-      );
-      last = m.end;
-    }
-    spans.add(TextSpan(text: text.substring(last)));
-    return SelectableText.rich(TextSpan(children: spans, style: Theme.of(context).textTheme.bodyMedium));
   }
 }

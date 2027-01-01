@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import '../app.dart';
 import '../data/api.dart';
 import '../data/models.dart';
+import 'linked_text.dart';
 import 'parts.dart';
 import 'theme.dart';
 import 'widgets.dart';
@@ -314,6 +315,22 @@ class _StatusScreenState extends State<StatusScreen> {
             note: 'Plus ${megabytes(s.art.used)} of artwork kept for offline use',
             full: limit > 0 ? d.used / limit : null,
           ),
+          _row(
+            leading: d.cleaning ? _spinner : const Icon(Icons.cleaning_services_outlined),
+            title: 'Clean up',
+            detail: 'Deletes files this device no longer keeps and corrects what it has',
+            action: FilledButton.tonal(
+              onPressed: d.cleaning
+                  ? null
+                  : () async {
+                      final messenger = ScaffoldMessenger.of(context);
+                      final text = await d.clean();
+                      messenger.showSnackBar(SnackBar(content: Text(text)));
+                      if (mounted) await _load();
+                    },
+              child: const Text('Clean up'),
+            ),
+          ),
           if (d.sizes.isNotEmpty)
             ExpansionTile(
               shape: const Border(),
@@ -602,7 +619,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 Section(
                   title: 'This device',
-                  footer: 'Kept on this device only. Each playlist chooses whether to download, from Keep offline on its page.',
+                  footer: 'Kept on this device only. Each playlist and podcast chooses whether to download, from Keep offline on its page.',
                   children: [
                     SwitchListTile(
                       secondary: IconTile(icon: Icons.pause_rounded, color: brand, size: 38),
@@ -639,6 +656,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       title: 'Devices',
                       detail: sv == null || offline ? missing : '${devices.length} signed in',
                       onTap: sv == null || offline ? null : () => _open(_DevicesScreen(devices)),
+                    ),
+                  ],
+                ),
+                Section(
+                  title: 'About',
+                  children: [
+                    _link(
+                      icon: Icons.privacy_tip_rounded,
+                      title: 'Privacy policy',
+                      detail: 'rpodcasts.rotten.ninja/privacy',
+                      onTap: () => openOrCopyLink(context, 'https://rpodcasts.rotten.ninja/privacy'),
                     ),
                   ],
                 ),
@@ -834,7 +862,7 @@ class _DeviceScreenState extends State<_DeviceScreen> {
       children: [
         Section(
           title: 'Storage',
-          footer: 'Nothing downloads unless a playlist is kept offline, from Keep offline on its page.',
+          footer: 'Nothing downloads unless a playlist or a podcast is kept offline, from Keep offline on its page.',
           children: [
             NumberRow(label: 'Storage limit', controller: storage, unit: 'MB', hint: 'none', enabled: true),
             if (!isDesktop) SwitchListTile(title: const Text('Download on Wi-Fi only'), value: wifi, onChanged: (v) => setState(() => _wifi = v)),
@@ -879,6 +907,7 @@ class _DeviceScreenState extends State<_DeviceScreen> {
 }
 
 const _qualities = [('audio', 'Audio only'), ('480', '480p'), ('720', '720p'), ('1080', '1080p')];
+const _downloadQualities = [('', 'Same as streaming'), ..._qualities];
 
 class _ServerScreen extends StatefulWidget {
   const _ServerScreen(this.server, {required this.locked});
@@ -894,6 +923,7 @@ class _ServerScreenState extends State<_ServerScreen> {
       k: TextEditingController(text: widget.server[k] == null || widget.server[k] == 0 ? '' : '${widget.server[k]}'),
   };
   late String quality = '${widget.server['quality'] ?? '720'}';
+  late String downloadQuality = '${widget.server['download_quality'] ?? ''}';
 
   @override
   Widget build(BuildContext context) {
@@ -907,9 +937,10 @@ class _ServerScreenState extends State<_ServerScreen> {
           : () async {
               final ok = await s.act(
                 context,
-                (api) => api.post('/settings/server', {for (final e in ctrls.entries) e.key: e.value.text, 'quality': quality}),
+                (api) => api.post('/settings/server', {for (final e in ctrls.entries) e.key: e.value.text, 'quality': quality, 'download_quality': downloadQuality}),
                 done: 'Saved',
               );
+              if (ok) await s.lib.saveServerQualities(quality, downloadQuality);
               if (ok && context.mounted) Navigator.pop(context);
             },
       children: [
@@ -925,12 +956,15 @@ class _ServerScreenState extends State<_ServerScreen> {
         ),
         Section(
           title: 'Video',
-          footer: 'For streaming and downloads, unless a podcast sets its own.',
+          footer: 'Unless a podcast sets its own. Download quality applies to new downloads.',
           children: [
             if (widget.locked)
-              ListTile(title: const Text('Quality'), enabled: false, trailing: Text(_qualities.where((q) => q.$1 == quality).firstOrNull?.$2 ?? quality))
-            else
-              ChoiceRow<String>(label: 'Quality', value: quality, options: _qualities, onChanged: (v) => setState(() => quality = v)),
+              for (final (label, value) in [('Stream quality', quality), ('Download quality', downloadQuality)])
+                ListTile(title: Text(label), enabled: false, trailing: Text(_downloadQualities.where((q) => q.$1 == value).firstOrNull?.$2 ?? value))
+            else ...[
+              ChoiceRow<String>(label: 'Stream quality', value: quality, options: _qualities, onChanged: (v) => setState(() => quality = v)),
+              ChoiceRow<String>(label: 'Download quality', value: downloadQuality, options: _downloadQualities, onChanged: (v) => setState(() => downloadQuality = v)),
+            ],
           ],
         ),
         Section(

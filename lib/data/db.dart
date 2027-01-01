@@ -28,7 +28,7 @@ class LocalDb {
     }
     final db = await openDatabase(
       path,
-      version: 3,
+      version: 4,
       onCreate: (db, _) async {
         final b = db.batch();
         b.execute('CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT NOT NULL)');
@@ -40,7 +40,7 @@ class LocalDb {
         b.execute('CREATE TABLE playlist_items (playlist INTEGER NOT NULL, episode INTEGER NOT NULL, pos REAL NOT NULL, PRIMARY KEY (playlist, episode))');
         b.execute('CREATE TABLE pending (id INTEGER PRIMARY KEY AUTOINCREMENT, json TEXT NOT NULL)');
         b.execute(
-          'CREATE TABLE downloads (episode INTEGER PRIMARY KEY, path TEXT NOT NULL, size INTEGER NOT NULL, done_at INTEGER NOT NULL, pinned INTEGER NOT NULL DEFAULT 0)',
+          'CREATE TABLE downloads (episode INTEGER PRIMARY KEY, path TEXT NOT NULL, size INTEGER NOT NULL, done_at INTEGER NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, video INTEGER)',
         );
         b.execute('CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL)');
         await b.commit(noResult: true);
@@ -57,6 +57,8 @@ class LocalDb {
             await db.update('playlists', {'json': jsonEncode({...j, 'filter': _hashToDollar(f)})}, where: 'id = ?', whereArgs: [r['id']]);
           }
         }
+        // Version 4 records whether a download holds a picture; null is one from before.
+        if (from < 4) await db.execute('ALTER TABLE downloads ADD COLUMN video INTEGER');
       },
     );
     return LocalDb._(db);
@@ -148,17 +150,20 @@ class LocalDb {
 
   Future<List<Map<String, Object?>>> downloads() => db.query('downloads');
 
-  Future<void> saveDownload(int episode, String path, int size, {bool pinned = false}) => db.insert('downloads', {
+  Future<void> saveDownload(int episode, String path, int size, {required bool? video, bool pinned = false}) => db.insert('downloads', {
     'episode': episode,
     'path': path,
     'size': size,
     'done_at': DateTime.now().millisecondsSinceEpoch,
     'pinned': pinned ? 1 : 0,
+    'video': video == null ? null : (video ? 1 : 0),
   }, conflictAlgorithm: ConflictAlgorithm.replace);
 
   Future<void> setPinned(int episode, bool pinned) => db.update('downloads', {'pinned': pinned ? 1 : 0}, where: 'episode = ?', whereArgs: [episode]);
 
   Future<void> moveDownload(int episode, String path) => db.update('downloads', {'path': path}, where: 'episode = ?', whereArgs: [episode]);
+
+  Future<void> resizeDownload(int episode, int size) => db.update('downloads', {'size': size}, where: 'episode = ?', whereArgs: [episode]);
 
   Future<void> deleteDownload(int episode) => db.delete('downloads', where: 'episode = ?', whereArgs: [episode]);
 
